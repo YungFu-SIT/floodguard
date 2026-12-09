@@ -11,7 +11,7 @@ Nine synthetic camera feeds, operator approval, public warnings, historical impo
 **2. Install and run** with Python 3.10 or newer:
 
 ```powershell
-py -m venv .venv
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 $env:FLOODWATCH_ADMIN_PASSWORD = "choose-your-own-local-password"
 .\.venv\Scripts\python.exe app.py
