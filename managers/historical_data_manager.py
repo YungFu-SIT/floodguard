@@ -1,5 +1,7 @@
 import sqlite3
 import json
+import math
+from time import monotonic
 from datetime import date, datetime, timezone, timedelta
 from urllib.request import urlopen
 from urllib.parse import urlencode
@@ -11,9 +13,11 @@ class HistoricalDataManager:
     PATHS = {'NEA': 'rainfall', 'PUB': 'weather/flood-alerts'}
 
     def __init__(self, path, fetch=None):
-        self.database = sqlite3.connect(path)
+        self.database = sqlite3.connect(path, check_same_thread=False)
         self.database.execute('CREATE TABLE IF NOT EXISTS external_records(id TEXT PRIMARY KEY, source TEXT, payload TEXT)')
         self.database.execute('CREATE TABLE IF NOT EXISTS drainage_works(id TEXT PRIMARY KEY, payload TEXT)')
+        self.database.execute("""CREATE INDEX IF NOT EXISTS external_source_time
+            ON external_records(source, json_extract(payload, '$.timestamp'))""")
         self.fetch = fetch or self._fetch
         self._seed_documented_works()
 
@@ -31,6 +35,9 @@ class HistoricalDataManager:
         """Import a reviewed official project record. Scope verification is an explicit staff decision."""
         from models import LOCATIONS
         from urllib.parse import urlparse
+        for field in ('location', 'source_url', 'completed_at', 'published_at', 'scope', 'name', 'id'):
+            if not isinstance(project.get(field), str) or not project[field].strip() or len(project[field]) > 2000:
+                raise ValueError('Project fields must contain text of at most 2,000 characters')
         if project['location'] not in LOCATIONS or urlparse(project['source_url']).hostname != 'www.pub.gov.sg' or urlparse(project['source_url']).scheme != 'https':
             raise ValueError('A monitored location and official PUB HTTPS source are required')
         project = {**project, 'completed_at': self.timestamp(project['completed_at']), 'published_at': self.timestamp(project['published_at'])}
@@ -53,6 +60,8 @@ class HistoricalDataManager:
 
     @staticmethod
     def timestamp(timestamp_text):
+        if not isinstance(timestamp_text, str):
+            raise ValueError('Timestamp must be text with a timezone')
         parsed_timestamp = datetime.fromisoformat(timestamp_text.replace('Z', '+00:00'))
         if parsed_timestamp.tzinfo is None:
             raise ValueError('Timestamp needs timezone')
@@ -68,11 +77,29 @@ class HistoricalDataManager:
                 for reading in group['data']:
                     station_id = reading['stationId']
                     station = stations.get(station_id, {})
+                    value = reading['value']
+                    if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+                        raise ValueError('Invalid official rainfall value')
+                    coordinates = station.get('labelLocation')
+                    if coordinates is not None:
+                        if not isinstance(coordinates, dict) or not all(
+                            type(coordinates.get(key)) in (float, int)
+                            and math.isfinite(coordinates[key]) and -bound <= coordinates[key] <= bound
+                            for key, bound in (('latitude', 90), ('longitude', 180))
+                        ):
+                            raise ValueError('Invalid official station coordinates')
                     yield {'id': f'NEA:{station_id}:{reading_timestamp}', 'source': source, 'timestamp': reading_timestamp,
                            'station': station_id, 'name': station.get('name', station_id), 'location': station.get('labelLocation'), 'rainfall_mm': reading['value']}
         elif source == 'PUB':
             for record in source_data['records']:
                 item = record['item']
+                if not isinstance(item, dict) or not isinstance(item.get('identifier'), str) or not item['identifier']:
+                    raise ValueError('Invalid PUB alert identifier')
+                details = item.get('info', [])
+                if isinstance(details, dict):
+                    details = [details]
+                if not isinstance(details, list) or not all(isinstance(detail, dict) for detail in details):
+                    raise ValueError('Invalid PUB alert details')
                 yield {'id': 'PUB:' + item['identifier'], 'source': source, 'timestamp': self.timestamp(record['datetime']), 'message': item}
         else:
             raise ValueError('Unsupported source')
@@ -84,7 +111,10 @@ class HistoricalDataManager:
         if source not in self.PATHS:
             raise ValueError('Unsupported source')
         pending_records, seen_tokens, pagination_token = {}, set(), None
+        started = monotonic()
         while True:
+            if monotonic() - started > 45:
+                raise ValueError('Official import timed out. No records were saved; try a smaller or different date.')
             query_parameters = {'date': day}
             if pagination_token:
                 query_parameters['paginationToken'] = pagination_token
@@ -108,13 +138,18 @@ class HistoricalDataManager:
                 self.database.execute('INSERT INTO external_records VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload', (record_id, source, json.dumps(record)))
         return {'added': len(pending_records)-existing_count, 'updated': existing_count, 'total': len(pending_records)}
 
-    def records(self, source=None, as_of=None):
+    def records(self, source=None, as_of=None, since=None):
         if source is None:
             rows = self.database.execute('SELECT payload FROM external_records')
         else:
             rows = self.database.execute('SELECT payload FROM external_records WHERE source=?', (source,))
         cutoff = self.timestamp(as_of) if as_of else datetime.now(timezone.utc).isoformat()
-        return [record for row in rows if (record := json.loads(row[0]))['timestamp'] <= cutoff]
+        if since is not None:
+            rows = self.database.execute('''SELECT payload FROM external_records
+                WHERE source=? AND json_extract(payload, '$.timestamp') BETWEEN ? AND ?''',
+                (source, self.timestamp(since), cutoff))
+        return [record for row in rows if (record := json.loads(row[0]))['timestamp'] <= cutoff
+                and (since is None or record['timestamp'] >= self.timestamp(since))]
 
     def rainfall_window(self, location, timestamp):
         """Nearest station with a complete 12-reading pre-cutoff window."""
@@ -126,7 +161,7 @@ class HistoricalDataManager:
         window_end = window_end.replace(minute=window_end.minute//5*5, second=0, microsecond=0)
         required_timestamps = {window_end-timedelta(minutes=5*reading_index) for reading_index in range(12)}
         stations = {}
-        for record in self.records('NEA', window_end.isoformat()):
+        for record in self.records('NEA', window_end.isoformat(), min(required_timestamps).isoformat()):
             reading_timestamp = datetime.fromisoformat(record['timestamp'])
             station_coordinates = record.get('location') or {}
             reading_value = record.get('rainfall_mm')

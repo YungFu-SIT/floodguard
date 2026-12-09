@@ -1,0 +1,38 @@
+:root { color-scheme: light; --ink: #143b46; --accent: #116c71; --line: #d8e4e7; }
+html { scroll-behavior: smooth; }
+body { line-height: 1.55; }
+button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
+button { min-height: 44px; transition: background-color .16s, box-shadow .16s; }
+button:not(:disabled):hover { filter: brightness(.94); }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid #da911c; outline-offset: 3px; }
+input:focus, textarea:focus, select:focus { outline: 2px solid #168887; outline-offset: 2px; }
+input, textarea, select { color: var(--ink); }
+header { gap: 16px; border-bottom: 1px solid #31525b; }
+header h1 { letter-spacing: -.7px; }
+header a { text-underline-offset: 4px; }
+.card { box-shadow: 0 2px 5px #163b4505; }
+.eyebrow { text-transform: uppercase; letter-spacing: .13em; font-size: 11px; font-weight: 750; color: var(--accent); margin: 0 0 5px; }
+.connection { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 18px; display: flex; align-items: center; gap: 12px; font-size: 13px; background: #fff; }
+.connection[data-state=error] { border-color: #dc9393; background: #fff1f1; color: #8b2323; }
+.connection span { flex: 1; }
+.connection button { min-height: 36px; padding: 5px 12px; }
+.skip-link { position: absolute; top: -60px; left: 12px; z-index: 100; padding: 10px; background: white; }
+.skip-link:focus { top: 8px; }
+.empty { padding: 18px; border: 1px dashed var(--line); border-radius: 8px; color: #526970; }
+details { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 18px; }
+summary { cursor: pointer; font-weight: 650; padding: 7px 0; }
+[role=status] { overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+@media (max-width: 600px) {
+  header { align-items: flex-start; padding: 18px 16px; flex-wrap: wrap; }
+  header h1 { font-size: 24px; }
+  main { padding: 16px 12px; }
+  input, select, textarea { font-size: 16px; }
+  .card { padding: 14px; border-radius: 10px; }
+  .row { gap: 10px; }
+  .row > * { min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  button { transition: none; }
+}

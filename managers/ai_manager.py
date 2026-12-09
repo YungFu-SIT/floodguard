@@ -1,5 +1,5 @@
 from collections import defaultdict
-from models import Frame, Detection
+from models import Detection
 
 
 from camera_feed import FakeCameraFeed

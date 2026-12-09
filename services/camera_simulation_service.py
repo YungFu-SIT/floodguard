@@ -31,10 +31,14 @@ class CameraSimulationService:
         rainfall_60min = float(request_body['rainfall60']) if request_body.get('rainfall60') not in (None, '') else None
         if rainfall_60min is not None and not rainfall_30min <= rainfall_60min <= 500:
             raise ValueError('60-minute rainfall must be at least 30-minute rainfall, and at most 500 mm')
-        weather = Weather(rainfall_30min, bool(request_body.get('forecast', False)), rainfall_60min)
+        forecast = request_body.get('forecast', False)
+        if type(forecast) is not bool:
+            raise ValueError('Forecast must be true or false')
+        weather = Weather(rainfall_30min, forecast, rainfall_60min)
         frame = self.camera_feed.frame(scenario, camera_location.id)
         self.latest_assessments[camera_location.id] = self.logic_manager.assess(camera_location, frame, weather)
         self.camera_frames[camera_location.id] = {'jpeg': self.encode_frame(frame), 'scenario': scenario}
+        self.camera_scenarios[camera_location.id] = scenario
 
     @staticmethod
     def encode_frame(frame):

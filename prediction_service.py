@@ -36,6 +36,12 @@ class FloodPredictor:
 
     @staticmethod
     def vector(rain30,rain60,forecast,prior_events,coverage):
+        values = (rain30, rain60, forecast, prior_events, coverage)
+        if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+            raise ValueError('Prediction features must be finite numbers')
+        if not (0 <= rain30 <= rain60 <= 500 and forecast in (0, 1)
+                and prior_events >= 0 and prior_events == int(prior_events) and 0 <= coverage <= 1):
+            raise ValueError('Invalid rainfall, forecast, event count or coverage in prediction data')
         return [1, min(rain30,100)/30, min(rain60,150)/60, forecast, min(prior_events,4)/2, coverage]
 
     def predict(self, rain30, rain60, forecast, prior_events, coverage):

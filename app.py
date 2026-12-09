@@ -1,8 +1,12 @@
 import json
 import os
+import logging
+import socket
+import math
 from pathlib import Path
 from prediction_service import FloodPredictor
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 from managers.ai_manager import AIManager, FakeCameraFeed
 from managers.data_manager import DataManager
 from managers.historical_data_manager import HistoricalDataManager
@@ -12,7 +16,7 @@ from route_service import RouteService
 from services.warning_service import WarningService, IncidentReviewService
 from services.camera_simulation_service import CameraSimulationService
 from incident_matching import IncidentMatcher
-from services.access_service import AdminAccessService
+from services.access_service import AdminAccessService, LoginRateLimitError
 
 ROOT = Path(__file__).parent
 
@@ -35,19 +39,40 @@ def create_app(storage_directory, map_api_key='', official_fetcher=None):
 
 
 def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
+    ui_directory = Path(ui_directory)
+    assets = {
+        '/assets/shared.css': ('shared.css', 'text/css; charset=utf-8'),
+        '/assets/operator.css': ('operator.css', 'text/css; charset=utf-8'),
+        '/assets/public.css': ('public.css', 'text/css; charset=utf-8'),
+        '/assets/login.css': ('login.css', 'text/css; charset=utf-8'),
+        '/assets/common.js': ('common.js', 'text/javascript; charset=utf-8'),
+        '/assets/routes.js': ('routes.js', 'text/javascript; charset=utf-8'),
+        '/assets/operator.js': ('operator.js', 'text/javascript; charset=utf-8'),
+        '/assets/public.js': ('public.js', 'text/javascript; charset=utf-8'),
+        '/assets/login.js': ('login.js', 'text/javascript; charset=utf-8'),
+    }
+
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(10)
+
         def send(self, response_value, status=200, content_type='application/json', headers=None):
-            response_bytes = json.dumps(response_value).encode() if content_type == 'application/json' else response_value
+            response_bytes = json.dumps(response_value, allow_nan=False).encode() if content_type == 'application/json' else response_value
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(response_bytes)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
             for header_name, header_value in (headers or {}).items():
                 self.send_header(header_name, header_value)
             self.end_headers()
-            self.wfile.write(response_bytes)
+            try:
+                self.wfile.write(response_bytes)
+            except (BrokenPipeError, ConnectionResetError, socket.timeout):
+                pass
 
         def page(self, filename):
             self.send((ui_directory / filename).read_bytes(), content_type='text/html; charset=utf-8')
@@ -55,7 +80,29 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
         def is_admin(self):
             return access_service.authenticated(self.headers.get('Cookie'))
 
+        def valid_host(self):
+            # The application is intentionally bound to loopback; reject DNS rebinding hosts.
+            try:
+                host = urlsplit('http://' + self.headers.get('Host', '')).hostname
+            except ValueError:
+                return False
+            return host in ('127.0.0.1', 'localhost', '::1')
+
         def do_GET(self):
+            try:
+                if not self.valid_host():
+                    return self.send({'error': 'Local host required'}, 403)
+                with io_manager.lock:
+                    self.get_response()
+            except Exception:
+                logging.exception('GET request failed')
+                self.send({'error': 'Unable to load data. Please retry.'}, 500)
+
+        def get_response(self):
+            self.path = urlsplit(self.path).path
+            if self.path in assets:
+                filename, content_type = assets[self.path]
+                return self.send((ui_directory / filename).read_bytes(), content_type=content_type)
             if self.path == '/':
                 return self.page('public.html')
             if self.path == '/admin':
@@ -73,6 +120,9 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
             self.send({'error': 'Not found'}, 404)
 
         def do_POST(self):
+            if not self.valid_host():
+                return self.send({'error': 'Local host required'}, 403)
+            self.path = urlsplit(self.path).path
             public_actions = ('/api/login', '/api/screen')
             admin_actions = ('/api/logout', '/api/simulate', '/api/simulate_scenario', '/api/randomise',
                              '/api/simulate_all', '/api/decide', '/api/import', '/api/replay', '/api/rainfall_window', '/api/save_drainage_work')
@@ -86,25 +136,55 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
             if self.headers.get('Origin') and self.headers['Origin'] != 'http://' + self.headers.get('Host', ''):
                 return self.send({'error': 'Cross-origin request rejected'}, 403)
             try:
+                if self.headers.get('Transfer-Encoding'):
+                    raise ValueError('Transfer encoding is not supported')
+                if len(self.headers.get_all('Content-Length', [])) != 1:
+                    raise ValueError('One content length is required')
                 body_size = int(self.headers.get('Content-Length', 0))
                 if not 0 < body_size <= 2_000_000:
                     raise ValueError('Invalid body size')
-                request_body = json.loads(self.rfile.read(body_size))
+                raw_body = self.rfile.read(body_size)
+                if len(raw_body) != body_size:
+                    raise ValueError('Incomplete request body')
+                def reject_constant(value):
+                    raise ValueError('JSON numbers must be finite')
+                def finite_float(value):
+                    number = float(value)
+                    if not math.isfinite(number):
+                        raise ValueError('JSON numbers must be finite')
+                    return number
+                request_body = json.loads(raw_body, parse_constant=reject_constant, parse_float=finite_float)
                 if not isinstance(request_body, dict):
                     raise ValueError('JSON object required')
-                if self.path == '/api/login':
-                    session_token = access_service.login(request_body.get('username'), request_body.get('password'))
-                    if not session_token:
-                        return self.send({'error': 'Invalid credentials or admin access not configured'}, 401)
-                    return self.send({'ok': True}, headers={'Set-Cookie': f'floodwatch_session={session_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={access_service.session_seconds}'})
-                if self.path == '/api/logout':
-                    access_service.logout(self.headers.get('Cookie'))
-                    return self.send({'ok': True}, headers={'Set-Cookie': 'floodwatch_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'})
-                if self.path == '/api/decide':
-                    request_body['reviewer'] = access_service.admin_username
-                self.send(io_manager.dispatch(self.path[5:], request_body))
-            except Exception as request_error:
-                self.send({'error': str(request_error) if self.is_admin() else 'Invalid request'}, 400)
+                with io_manager.lock:
+                    # Recheck after reading the body: logout or expiry may have occurred.
+                    if self.path in admin_actions and not self.is_admin():
+                        return self.send({'error': 'Admin authentication required'}, 401)
+                    self.perform_action(request_body)
+            except LoginRateLimitError as error:
+                self.send({'error': str(error)}, 429, headers={'Retry-After': '60'})
+            except socket.timeout:
+                self.send({'error': 'Request timed out'}, 408)
+            except KeyError as error:
+                self.send({'error': 'Missing or unknown request field: ' + str(error)}, 400)
+            except (ValueError, TypeError, UnicodeError, OverflowError) as error:
+                self.send({'error': str(error) or 'Invalid request'}, 400)
+            except Exception:
+                logging.exception('POST request failed')
+                self.send({'error': 'Request could not be completed. Please retry.'}, 500)
+
+        def perform_action(self, request_body):
+            if self.path == '/api/login':
+                session_token = access_service.login(request_body.get('username'), request_body.get('password'))
+                if not session_token:
+                    return self.send({'error': 'Invalid credentials or admin access not configured'}, 401)
+                return self.send({'ok': True}, headers={'Set-Cookie': f'floodwatch_session={session_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={access_service.session_seconds}'})
+            if self.path == '/api/logout':
+                access_service.logout(self.headers.get('Cookie'))
+                return self.send({'ok': True}, headers={'Set-Cookie': 'floodwatch_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'})
+            if self.path == '/api/decide':
+                request_body['reviewer'] = access_service.admin_username
+            self.send(io_manager.dispatch(self.path[5:], request_body))
     return Handler
 
 
@@ -117,7 +197,14 @@ def run():
     print(f'Public: http://127.0.0.1:{port} | Admin: http://127.0.0.1:{port}/admin', flush=True)
     if not access_service.admin_password:
         print('Admin sign-in disabled: set FLOODWATCH_ADMIN_PASSWORD.', flush=True)
-    HTTPServer(('127.0.0.1', port), create_handler(io_manager, access_service)).serve_forever()
+    with ThreadingHTTPServer(('127.0.0.1', port), create_handler(io_manager, access_service)) as server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print('\nFloodWatch stopped.', flush=True)
+        finally:
+            io_manager.logic_manager.data_manager.database.close()
+            io_manager.logic_manager.historical_data_manager.database.close()
 
 
 if __name__ == '__main__':

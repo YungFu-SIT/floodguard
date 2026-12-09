@@ -16,7 +16,11 @@ class IncidentMatcher:
             alert_details = record.get('message', {}).get('info', [])
             if isinstance(alert_details, dict):
                 alert_details = [alert_details]
+            if not isinstance(alert_details, list):
+                continue
             for alert_detail in alert_details:
+                if not isinstance(alert_detail, dict):
+                    continue
                 alert_text = ' '.join(str(alert_detail.get(field_name, '')) for field_name in ('description', 'headline', 'event')).lower()
                 if not re.search(r'\bflash flood\b', alert_text) or re.search(r'\b(risk|warning|possible|receded|subsided|cleared|no flood)\b', alert_text):
                     continue

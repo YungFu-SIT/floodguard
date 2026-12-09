@@ -1,0 +1,9 @@
+*{box-sizing:border-box}
+body{font:16px system-ui;background:#eff5f5;color:#18343e;margin:0;display:grid;min-height:100vh;place-items:center}
+main{background:white;border:1px solid #dce6e8;border-radius:18px;padding:32px;width:min(420px,92vw)}
+label,input,button{display:block;width:100%}
+input,button{padding:12px;border-radius:8px;font:inherit;margin:8px 0 18px}
+input{border:1px solid #a9bbc2}
+button{background:#116c71;color:white;border:0;cursor:pointer}
+a{color:#116c71}
+p{color:#536c73}

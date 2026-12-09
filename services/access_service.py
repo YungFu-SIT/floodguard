@@ -2,6 +2,11 @@ import hmac
 import secrets
 import time
 from http.cookies import SimpleCookie, CookieError
+from collections import deque
+
+
+class LoginRateLimitError(ValueError):
+    pass
 
 
 class AdminAccessService:
@@ -12,14 +17,24 @@ class AdminAccessService:
         self.admin_username = admin_username
         self.session_seconds = session_seconds
         self.sessions = {}
+        self.failed_logins = deque(maxlen=5)
 
     def login(self, username, password):
+        current_time = time.monotonic()
+        while self.failed_logins and current_time - self.failed_logins[0] >= 60:
+            self.failed_logins.popleft()
+        if len(self.failed_logins) >= 5:
+            raise LoginRateLimitError('Too many failed sign-ins. Try again in one minute.')
         if not self.admin_password or not isinstance(username, str) or not isinstance(password, str):
+            self.failed_logins.append(current_time)
             return None
         if not hmac.compare_digest(username.encode(), self.admin_username.encode()) or not hmac.compare_digest(password.encode(), self.admin_password.encode()):
+            self.failed_logins.append(current_time)
             return None
-        current_time = time.monotonic()
+        self.failed_logins.clear()
         self.sessions = {token: expiry for token, expiry in self.sessions.items() if expiry > current_time}
+        if len(self.sessions) >= 100:
+            self.sessions.pop(next(iter(self.sessions)))
         session_token = secrets.token_urlsafe(32)
         self.sessions[session_token] = current_time + self.session_seconds
         return session_token

@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 class DataManager:
     """Owns internal observations and incidents only."""
     def __init__(self, path):
-        self.database = sqlite3.connect(path)
+        self.database = sqlite3.connect(path, check_same_thread=False)
         self.database.row_factory = sqlite3.Row
         self.database.executescript('''
             CREATE TABLE IF NOT EXISTS observations(id TEXT PRIMARY KEY, location TEXT, payload TEXT);
@@ -17,6 +17,7 @@ class DataManager:
         if 'verified_at' not in {row[1] for row in self.database.execute('PRAGMA table_info(incidents)')}:
             self.database.execute('ALTER TABLE incidents ADD COLUMN verified_at TEXT')
             self.database.commit()
+        self.database.execute('CREATE INDEX IF NOT EXISTS incidents_location_status ON incidents(location, status)')
 
     def save_observation(self, location, payload):
         if payload.get('source') != 'simulation':
@@ -56,8 +57,13 @@ class DataManager:
                                       (str(uuid4()), location, json.dumps(audit_record)))
         return {**incident, 'status': status, 'verified_at': verified_at}
 
-    def incidents(self):
-        return [dict(database_row) for database_row in self.database.execute('SELECT * FROM incidents ORDER BY rowid DESC')]
+    def incidents(self, status=None):
+        query = 'SELECT * FROM incidents'
+        parameters = ()
+        if status is not None:
+            query += ' WHERE status=?'
+            parameters = (status,)
+        return [dict(row) for row in self.database.execute(query + ' ORDER BY rowid DESC', parameters)]
 
     def verified_count(self, location, as_of=None):
         cutoff = datetime.fromisoformat(as_of or now())
