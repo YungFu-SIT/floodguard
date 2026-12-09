@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: floodwatch-sg
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: HOST
+        value: 0.0.0.0
+      - key: FLOODWATCH_ADMIN_USERNAME
+        value: operator
+      - key: FLOODWATCH_ADMIN_PASSWORD
+        sync: false
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
+      - key: FLOODWATCH_SEED
+        value: "2026"
