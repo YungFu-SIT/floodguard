@@ -21,6 +21,15 @@ from services.access_service import AdminAccessService, LoginRateLimitError
 ROOT = Path(__file__).parent
 
 
+def allowed_hosts():
+    # Loopback always; plus the public host name on a cloud host (Render sets RENDER_EXTERNAL_HOSTNAME).
+    hosts = {'127.0.0.1', 'localhost', '::1'}
+    for name in [os.getenv('RENDER_EXTERNAL_HOSTNAME', '')] + os.getenv('FLOODWATCH_ALLOWED_HOSTS', '').split(','):
+        if name.strip():
+            hosts.add(name.strip().lower())
+    return hosts
+
+
 def create_app(storage_directory, map_api_key='', official_fetcher=None):
     storage_directory = Path(storage_directory)
     storage_directory.mkdir(parents=True, exist_ok=True)
@@ -52,6 +61,8 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
         '/assets/login.js': ('login.js', 'text/javascript; charset=utf-8'),
     }
 
+    permitted_hosts = allowed_hosts()
+
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -81,12 +92,16 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
             return access_service.authenticated(self.headers.get('Cookie'))
 
         def valid_host(self):
-            # The application is intentionally bound to loopback; reject DNS rebinding hosts.
+            # Only loopback and configured public host names; rejects DNS rebinding hosts.
             try:
                 host = urlsplit('http://' + self.headers.get('Host', '')).hostname
             except ValueError:
                 return False
-            return host in ('127.0.0.1', 'localhost', '::1')
+            return host in permitted_hosts
+
+        def cookie_flags(self):
+            secure = '; Secure' if self.headers.get('X-Forwarded-Proto', '').lower() == 'https' else ''
+            return f'Path=/; HttpOnly; SameSite=Strict{secure}'
 
         def do_GET(self):
             try:
@@ -100,6 +115,8 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
 
         def get_response(self):
             self.path = urlsplit(self.path).path
+            if self.path == '/healthz':
+                return self.send({'ok': True})
             if self.path in assets:
                 filename, content_type = assets[self.path]
                 return self.send((ui_directory / filename).read_bytes(), content_type=content_type)
@@ -133,7 +150,7 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
             # A cross-site form cannot set this JSON content type; no CORS is enabled.
             if self.headers.get_content_type() != 'application/json':
                 return self.send({'error': 'JSON required'}, 415)
-            if self.headers.get('Origin') and self.headers['Origin'] != 'http://' + self.headers.get('Host', ''):
+            if self.headers.get('Origin') and self.headers['Origin'] not in ('http://' + self.headers.get('Host', ''), 'https://' + self.headers.get('Host', '')):
                 return self.send({'error': 'Cross-origin request rejected'}, 403)
             try:
                 if self.headers.get('Transfer-Encoding'):
@@ -178,10 +195,10 @@ def create_handler(io_manager, access_service, ui_directory=ROOT / 'ui'):
                 session_token = access_service.login(request_body.get('username'), request_body.get('password'))
                 if not session_token:
                     return self.send({'error': 'Invalid credentials or admin access not configured'}, 401)
-                return self.send({'ok': True}, headers={'Set-Cookie': f'floodwatch_session={session_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={access_service.session_seconds}'})
+                return self.send({'ok': True}, headers={'Set-Cookie': f'floodwatch_session={session_token}; {self.cookie_flags()}; Max-Age={access_service.session_seconds}'})
             if self.path == '/api/logout':
                 access_service.logout(self.headers.get('Cookie'))
-                return self.send({'ok': True}, headers={'Set-Cookie': 'floodwatch_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'})
+                return self.send({'ok': True}, headers={'Set-Cookie': f'floodwatch_session=; {self.cookie_flags()}; Max-Age=0'})
             if self.path == '/api/decide':
                 request_body['reviewer'] = access_service.admin_username
             self.send(io_manager.dispatch(self.path[5:], request_body))
@@ -194,10 +211,12 @@ def run():
     io_manager.dispatch('randomise', {'seed': 2026})
     io_manager.dispatch('simulate_all', {})
     port = int(os.getenv('PORT', '8000'))
+    # Private on a laptop; open on a cloud host such as Render, which sets RENDER and PORT.
+    host = os.getenv('HOST') or ('0.0.0.0' if os.getenv('RENDER') else '127.0.0.1')
     print(f'Public: http://127.0.0.1:{port} | Admin: http://127.0.0.1:{port}/admin', flush=True)
     if not access_service.admin_password:
         print('Admin sign-in disabled: set FLOODWATCH_ADMIN_PASSWORD.', flush=True)
-    with ThreadingHTTPServer(('127.0.0.1', port), create_handler(io_manager, access_service)) as server:
+    with ThreadingHTTPServer((host, port), create_handler(io_manager, access_service)) as server:
         try:
             server.serve_forever()
         except KeyboardInterrupt:
