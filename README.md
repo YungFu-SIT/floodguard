@@ -102,3 +102,15 @@ With Node.js 18+, run `node --test tests/ui_logic.test.cjs`. Node is only needed
 | Import slow | Imports are bounded and atomic, but other state requests can wait while an import holds the local application lock. |
 
 [Architecture and limitations](docs/TECHNICAL_GUIDE.md) · [Review findings and test results](docs/REVIEW.md)
+
+
+
+## Live demo
+
+**App:** https://floodguard-3-bojx.onrender.com
+**Staff portal:** https://floodguard-3-bojx.onrender.com/admin (username `operator`, password `demo123`)
+
+1. In the staff portal, open an **Urgent** incident, type a reason and click **Approve & publish**.
+2. Open the app link: the warning appears on the map, and **Plan your journey** routes around it.
+
+> Free hosting: the first load may take up to a minute. Data is simulated and resets on restart.
